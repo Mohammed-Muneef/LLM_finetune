@@ -5,7 +5,7 @@ A 3-phase fine-tuning project demonstrating a **quantifiable** before/after impr
 | Phase | Goal | Status |
 |-------|------|--------|
 | **1. SFT** | QLoRA fine-tune of Qwen2.5-3B for **structured JSON extraction** | ✅ Complete |
-| 2. DPO | Preference tuning over Phase 1 baseline | ⬜ Planned |
+| **2. DPO** | Preference tuning over the Phase 1 baseline | 🟡 Built (pending run) |
 | 3. Write-up | Training curves + before/after comparison | ⬜ Planned |
 
 ## Results (Phase 1)
@@ -61,3 +61,34 @@ spare; multi-GPU QLoRA is fragile).
 - **Refusal correctness** — precision & recall of declining to emit JSON when the reference is non-JSON
 
 All three are reported overall and per category, for the base and fine-tuned models.
+
+## Phase 2 — Preference Tuning (DPO)
+
+**Model:** Phase 1 SFT adapter, merged into `Qwen/Qwen2.5-3B`, then a fresh DPO LoRA · **Framework:**
+[TRL](https://github.com/huggingface/trl) `DPOTrainer` (QLoRA) · **Tracking:** Weights & Biases.
+
+Notebook: [Phase2_DPO_Kaggle.ipynb](Phase2_DPO_Kaggle.ipynb)
+
+Since Phase 1 already hit 100% JSON validity, DPO targets the **~22% of valid-but-wrong** outputs to lift
+**exact match** without regressing validity.
+
+### How the preference data is built (auto-labeled from ground truth)
+Sample several candidates from the SFT model per prompt, then label against the reference:
+- `chosen` = the ground-truth reference JSON
+- `rejected` = a real model mistake (prefer **valid-but-value-wrong** over **invalid JSON**)
+- prompts the model already gets right are **skipped**, so pairs concentrate on SFT's failure cases.
+
+No human labeling or LLM judge — the dataset has ground truth, so preferences are generated automatically.
+
+### Key design points
+- **Reference = SFT, not base.** We merge the SFT adapter into the base (fp16) and attach a *fresh* DPO LoRA;
+  TRL's PEFT path uses the adapter-disabled (= merged-SFT) weights as the DPO reference, so improvement is
+  measured against the SFT baseline.
+- **T4 gotcha:** `DPOConfig` defaults to `bf16=True` (crashes on T4) → forced `fp16=True, bf16=False`.
+  LoRA-DPO uses `learning_rate=5e-6`. `precompute_ref_log_probs=True` keeps peak VRAM in budget.
+- The Phase 1 SFT adapter is pushed to the HF Hub (Phase 1's last cell) and pulled here, since
+  `/kaggle/working` is wiped between sessions.
+
+### Results (Base → SFT → DPO)
+_Pending the Kaggle run; the eval cell emits a 3-way table + `before_after_dpo_metrics.csv`. Success criterion:
+DPO exact match > SFT's 78% with validity held at 100%._
